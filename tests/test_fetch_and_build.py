@@ -1,3 +1,6 @@
+import datetime
+import io
+import json
 import unittest
 from unittest.mock import call, patch
 
@@ -219,6 +222,98 @@ class CleanupAndSingleSourceConfigTests(unittest.TestCase):
     def test_removed_popcorn_title_lists_do_not_exist(self):
         self.assertFalse(hasattr(builder, "STUDIO_PREFIXES"))
         self.assertFalse(hasattr(builder, "QUALIFIER_SUFFIXES"))
+
+
+class CorrectnessFixTests(unittest.TestCase):
+    date = "2026-12-29"
+
+    def test_showtimes_are_escaped_and_non_strings_ignored(self):
+        data = {
+            "theater": {"name": "Test Theater", "address": "Test Address"},
+            "now_showing": [{"movieId": 1, "title": "Test Movie", "mtrcb_rating": "PG", "running_time": "2 hrs"}],
+            "schedules": [{
+                "movieId": 1,
+                "date": self.date,
+                "theaterName": "Cinema 1",
+                "showtimes": ['1:00 PM <script>', None, 123, {}, '3:00 PM & "IMAX"'],
+            }],
+        }
+        with patch.object(builder, "fetch_ctc", return_value=data), \
+                patch.object(builder, "imdb_lookup", return_value=None):
+            output = builder.build(self.date)
+        self.assertIn(
+            'data-label="Showtimes">1:00 PM &lt;script&gt;, 3:00 PM &amp; &quot;IMAX&quot;</td>',
+            output,
+        )
+        self.assertNotIn("<script></td>", output)
+
+    def test_non_list_showtimes_renders_blank(self):
+        data = {
+            "theater": {"name": "Test Theater", "address": "Test Address"},
+            "now_showing": [{"movieId": 1, "title": "Test Movie"}],
+            "schedules": [{
+                "movieId": 1,
+                "date": self.date,
+                "theaterName": "Cinema 1",
+                "showtimes": None,
+            }],
+        }
+        with patch.object(builder, "fetch_ctc", return_value=data), \
+                patch.object(builder, "imdb_lookup", return_value=None):
+            output = builder.build(self.date)
+        self.assertIn('data-label="Showtimes"></td>', output)
+
+    def test_movie_filter_js_hides_zero_row_sections_when_query_active(self):
+        with patch.object(builder, "fetch_ctc", return_value=None), \
+                patch.object(builder, "imdb_lookup", return_value=None):
+            output = builder.build(self.date)
+        self.assertIn(
+            "var sectionVisible = movieQuery ? anyRowVisible : (rows.length === 0 || anyRowVisible);",
+            output,
+        )
+
+    def test_normalize_title_handles_punctuation_and_apostrophes(self):
+        self.assertEqual(
+            builder.normalize_title("2nd Miracle in Cell No.7"),
+            builder.normalize_title("2nd Miracle in Cell No. 7"),
+        )
+        self.assertEqual(builder.normalize_title("2nd Miracle in Cell No.7"), "2nd miracle in cell no 7")
+        self.assertEqual(builder.normalize_title("Ocean's Eleven"), "oceans eleven")
+        self.assertEqual(builder.normalize_title("Ocean\u2019s Eleven"), "oceans eleven")
+        self.assertEqual(builder.normalize_title("Spider-Man: No Way Home"), "spider man no way home")
+
+    def test_imdb_lookup_works_directly_without_build_and_matches_punctuation(self):
+        current_year = datetime.datetime.now(builder.MANILA).year
+        fake_response = {
+            "d": [
+                {"id": "tt45969665", "l": "2nd Miracle in Cell No. 7", "qid": "movie", "y": current_year},
+                {"id": "tt33701992", "l": "2nd Miracle in Cell No. 7", "qid": "movie", "y": current_year - 2},
+            ]
+        }
+
+        class FakeResp(io.BytesIO):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        self.assertFalse(hasattr(builder, "_imdb_year_hint"))
+        with patch.dict(builder._imdb_cache, {}, clear=True), \
+                patch.object(
+                    builder.urllib.request,
+                    "urlopen",
+                    side_effect=lambda *a, **kw: FakeResp(json.dumps(fake_response).encode("utf-8")),
+                ) as mock_open:
+            result = builder.imdb_lookup("2nd Miracle in Cell No.7")
+            older_result = builder.imdb_lookup("2nd Miracle in Cell No.7", year_hint=current_year - 2)
+        self.assertEqual(result, ("tt45969665", False))
+        self.assertEqual(older_result, ("tt45969665", True))
+        requested_url = mock_open.call_args_list[0].args[0].full_url
+        self.assertEqual(
+            requested_url,
+            "https://v3.sg.media-imdb.com/suggestion/2/2nd_miracle_in_cell_no_7.json",
+        )
 
 
 if __name__ == "__main__":

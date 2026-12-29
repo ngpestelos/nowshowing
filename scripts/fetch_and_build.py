@@ -5,6 +5,7 @@ import html
 import json
 import pathlib
 import re
+import urllib.parse
 import urllib.request
 import zoneinfo
 
@@ -145,7 +146,8 @@ REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 MANILA = zoneinfo.ZoneInfo("Asia/Manila")
 
 def normalize_title(title: str) -> str:
-    t = re.sub(r"[^\w\s]", "", title.lower())
+    t = re.sub(r"['\u2019]", "", title.lower())
+    t = re.sub(r"[^\w\s]|_", " ", t)
     return re.sub(r"\s+", " ", t).strip()
 
 
@@ -156,22 +158,28 @@ def natural_sort_key(s: str) -> list:
 
 
 IMDB_SUGGESTION_URL = "https://v3.sg.media-imdb.com/suggestion/{first_char}/{query}.json"
-_imdb_cache: dict[str, tuple[str, bool] | None] = {}
-_imdb_year_hint = None  # set once per build() run from the schedule date
+_imdb_cache: dict[tuple[str, int], tuple[str, bool] | None] = {}
 
 
-def _fetch_imdb_id(title: str) -> tuple[str, bool] | None:
+def _resolve_year_hint(year_hint: int | None) -> int:
+    return year_hint if year_hint is not None else datetime.datetime.now(MANILA).year
+
+
+def _fetch_imdb_id(title: str, year_hint: int | None = None) -> tuple[str, bool] | None:
     """Returns (tt_id, is_ambiguous). A remake/re-release (e.g. "Moana" 2026)
     will exact-title-collide with the decades-old original on IMDb, but that's
     not real ambiguity — only one candidate is recent enough to be the one
     actually in cinemas now. Genuine ambiguity is 2+ RECENT exact-title
     matches (e.g. two different 2025/2026 films both called "The Furious"),
     where we can't tell which one this listing means from the title alone."""
-    query = re.sub(r"[^\w\s]", "", title.lower()).strip()
-    query = re.sub(r"\s+", "_", query)
-    if not query:
+    target = normalize_title(title)
+    if not target:
         return None
-    url = IMDB_SUGGESTION_URL.format(first_char=query[0], query=query)
+    query = target.replace(" ", "_")
+    url = IMDB_SUGGESTION_URL.format(
+        first_char=urllib.parse.quote(query[0], safe=""),
+        query=urllib.parse.quote(query, safe="_"),
+    )
     req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
     try:
         with urllib.request.urlopen(req, timeout=10) as resp:
@@ -179,23 +187,24 @@ def _fetch_imdb_id(title: str) -> tuple[str, bool] | None:
     except Exception as e:
         print(f"WARN: IMDb lookup failed for {title!r}: {e}")
         return None
-    target = normalize_title(title)
     exact_matches = [
         item for item in data.get("d", [])
         if item.get("qid") == "movie" and normalize_title(item.get("l", "")) == target
     ]
     if not exact_matches:
         return None
-    recent = [m for m in exact_matches if isinstance(m.get("y"), int) and m["y"] >= _imdb_year_hint - 1]
+    resolved_year = _resolve_year_hint(year_hint)
+    recent = [m for m in exact_matches if isinstance(m.get("y"), int) and m["y"] >= resolved_year - 1]
     if len(recent) == 1:
         return recent[0]["id"], False
     return exact_matches[0]["id"], True
 
 
-def imdb_lookup(title: str) -> tuple[str, bool] | None:
-    key = normalize_title(title)
+def imdb_lookup(title: str, year_hint: int | None = None) -> tuple[str, bool] | None:
+    resolved_year = _resolve_year_hint(year_hint)
+    key = (normalize_title(title), resolved_year)
     if key not in _imdb_cache:
-        _imdb_cache[key] = _fetch_imdb_id(title)
+        _imdb_cache[key] = _fetch_imdb_id(title, year_hint=resolved_year)
     return _imdb_cache[key]
 
 
@@ -253,10 +262,12 @@ def ctc_index(data: dict, date: str) -> dict:
 
 # --- Rendering ------------------------------------------------------------
 
-def render_theater(name: str, address: str, ctc: dict, city: str) -> str:
+def render_theater(
+    name: str, address: str, ctc: dict, city: str, year_hint: int | None = None
+) -> str:
     rows_data = []
     for entry in ctc.values():
-        imdb = imdb_link_html(imdb_lookup(entry["raw_title"]))
+        imdb = imdb_link_html(imdb_lookup(entry["raw_title"], year_hint=year_hint))
         for cinema, showtimes in entry["cinema_rows"]:
             rows_data.append((cinema, entry["raw_title"], entry["rating"], entry["runtime"], imdb, showtimes))
 
@@ -267,13 +278,18 @@ def render_theater(name: str, address: str, ctc: dict, city: str) -> str:
     for cinema, title, rating, runtime, imdb, showtimes in rows_data:
         rating = rating if isinstance(rating, str) else ""
         runtime = runtime if isinstance(runtime, str) else ""
+        safe_showtimes = (
+            [html.escape(st) for st in showtimes if isinstance(st, str)]
+            if isinstance(showtimes, (list, tuple))
+            else []
+        )
         rows.append(
             f'<tr data-title="{html.escape(title.lower())}">'
             f'<td class="title" data-label="Movie">{html.escape(title)}{imdb}</td>'
             f'<td class="meta" data-label="Rating / Runtime">{html.escape(rating)} &middot; {html.escape(runtime)}</td>'
             f'<td class="cinema" data-label="Cinema">{html.escape(cinema)}</td>'
             f'<td class="price" data-label="Ticket Price">{price_html(name, cinema)}</td>'
-            f'<td class="showtimes" data-label="Showtimes">{", ".join(showtimes)}</td></tr>'
+            f'<td class="showtimes" data-label="Showtimes">{", ".join(safe_showtimes)}</td></tr>'
         )
     rows_html = "\n".join(rows) if rows else '<tr><td colspan="5" class="empty">No schedule available today.</td></tr>'
     pricing = THEATER_PRICING.get(name)
@@ -298,8 +314,7 @@ def render_theater(name: str, address: str, ctc: dict, city: str) -> str:
 
 
 def build(date: str) -> str:
-    global _imdb_year_hint
-    _imdb_year_hint = int(date[:4])
+    year_hint = int(date[:4])
     for t in THEATERS:
         if t.get("city") not in CITY_KEYS:
             raise ValueError(f"theater {t.get('ctc_slug')!r} has invalid city {t.get('city')!r}")
@@ -310,7 +325,9 @@ def build(date: str) -> str:
         if ctc_data is not None:
             ctc = ctc_index(ctc_data, date)
             name = theater.get("display_name") or ctc_data["theater"]["name"]
-            sections.append((name, city, render_theater(name, ctc_data["theater"]["address"], ctc, city)))
+            sections.append(
+                (name, city, render_theater(name, ctc_data["theater"]["address"], ctc, city, year_hint=year_hint))
+            )
         else:
             name = theater.get("display_name") or theater["fallback_name"]
             sections.append((
@@ -460,7 +477,7 @@ def build(date: str) -> str:
         if (match) anyRowVisible = true;
       }});
 
-      var sectionVisible = rows.length === 0 || anyRowVisible;
+      var sectionVisible = movieQuery ? anyRowVisible : (rows.length === 0 || anyRowVisible);
       section.hidden = !sectionVisible;
       if (sectionVisible) anySectionVisible = true;
     }});
