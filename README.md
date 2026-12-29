@@ -29,6 +29,10 @@ Static, auto-refreshing page of today's movie schedules for a small list of Metr
 | UP Town Center | `up-town-center` |
 | [Gateway Mall (Cubao, Quezon City)](https://www.clickthecity.com/movies/theaters/gateway-mall) | `gateway-mall` |
 | [Shangri-La Plaza (Mandaluyong)](https://www.clickthecity.com/movies/theaters/shangri-la-plaza) | `shangri-la-plaza` |
+| [Uptown Mall (BGC, Taguig)](https://www.clickthecity.com/movies/theaters/uptown-place-mall) | `uptown-place-mall` |
+| [Opus Mall (Bridgetowne, Quezon City)](https://www.clickthecity.com/movies/theaters/opus-mall) | `opus-mall` |
+| [Eastwood Mall (Libis, Quezon City)](https://www.clickthecity.com/movies/theaters/eastwood-mall) | `eastwood-mall` |
+| [SM Mall of Asia (Pasay City)](https://www.clickthecity.com/movies/theaters/sm-mall-of-asia) | `sm-mall-of-asia` |
 | SM City Iloilo | `sm-city-iloilo` |
 | Robinsons Place Iloilo | `robinsons-place-iloilo` |
 | Robinsons Place Jaro | `robinsons-place-jaro` |

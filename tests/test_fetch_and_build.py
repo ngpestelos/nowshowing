@@ -489,5 +489,50 @@ class WriteIfChangedTests(unittest.TestCase):
             self.assertEqual(path.read_text(encoding="utf-8"), first)
 
 
+class MetroManilaExpansionTests(unittest.TestCase):
+    date = "2026-12-29"
+    expected_theaters = (
+        ("uptown-place-mall", "Uptown Mall", "9th Ave. corner 36th St., Uptown Bonifacio", "Ultra Cinema"),
+        ("opus-mall", "Opus Mall", "Bridgetowne Blvd. corner C5 Road", "OPUS Premier Cinemas 3"),
+        ("eastwood-mall", "Eastwood Mall", "188 E. Rodriguez Jr. Avenue, Libis", "Ultra Cinema 7"),
+        ("sm-mall-of-asia", "SM Mall of Asia", "Central Business Park, Bay Blvd.", "Cinema 1"),
+    )
+
+    def test_added_theaters_fetch_and_render_under_metro_manila(self):
+        payloads = {
+            slug: {
+                "theater": {"name": name, "address": address},
+                "now_showing": [{"movieId": 1, "title": "Dune: Part Three", "mtrcb_rating": "PG", "running_time": "2 hrs 31 min"}],
+                "schedules": [{"movieId": 1, "date": self.date, "theaterName": screen, "showtimes": ["7:00 PM"]}],
+            }
+            for slug, name, address, screen in self.expected_theaters
+        }
+
+        def source(slug, date):
+            return payloads.get(slug)
+
+        with patch.object(builder, "fetch_ctc", side_effect=source) as fetch, \
+                patch.object(builder, "imdb_lookup", return_value=None):
+            output = builder.build(self.date)
+
+        for slug, name, address, screen in self.expected_theaters:
+            with self.subTest(slug=slug):
+                self.assertIn(call(slug, self.date), fetch.call_args_list)
+                self.assertIn(f'data-theater="{name}" data-city="metro-manila"', output)
+                self.assertIn(f'<option value="{name}" data-city="metro-manila">{name}</option>', output)
+                self.assertIn(f'<p class="address">{address}</p>', output)
+                self.assertIn(f'data-label="Cinema">{screen}</td>', output)
+
+    def test_added_theaters_fallback_notices_on_fetch_failure(self):
+        with patch.object(builder, "fetch_ctc", return_value=None), \
+                patch.object(builder, "imdb_lookup", return_value=None):
+            output = builder.build(self.date)
+
+        for _, name, _, _ in self.expected_theaters:
+            with self.subTest(name=name):
+                self.assertIn(f'theater-error" data-theater="{name}" data-city="metro-manila"', output)
+                self.assertIn(f"Could not load schedule for <strong>{name}</strong> today", output)
+
+
 if __name__ == "__main__":
     unittest.main()
