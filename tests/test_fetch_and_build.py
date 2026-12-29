@@ -132,5 +132,54 @@ class GatewayMallTests(unittest.TestCase):
         self.assertIn('data-label="Showtimes">1:45 PM, 4:05 PM, 6:20 PM</td>', output)
 
 
+class ShangriLaAndVistaMallTests(unittest.TestCase):
+    date = "2026-12-29"
+
+    def shangrila_data(self):
+        return {
+            "theater": {"name": "Shangri-La Plaza", "address": "EDSA cor. Shaw Blvd."},
+            "now_showing": [{
+                "movieId": 21554, "title": "Haunted Carnival",
+                "mtrcb_rating": "R-13", "running_time": "1 hr 35 min",
+            }],
+            "schedules": [{
+                "movieId": 21554, "date": self.date,
+                "theaterName": "Red Carpet Cinema 3",
+                "showtimes": ["2:00 PM", "5:00 PM", "7:55 PM"],
+            }],
+        }
+
+    def test_vista_mall_iloilo_is_removed_and_other_iloilo_theaters_remain(self):
+        slugs = [t["ctc_slug"] for t in builder.THEATERS]
+        self.assertNotIn("vista-mall-iloilo", slugs)
+        for slug in ("sm-city-iloilo", "robinsons-place-iloilo", "robinsons-place-jaro", "festive-walk-iloilo"):
+            self.assertIn(slug, slugs)
+        with patch.object(builder, "fetch_ctc", return_value=None) as fetch, \
+                patch.object(builder, "imdb_lookup", return_value=None):
+            output = builder.build(self.date)
+        self.assertNotIn(call("vista-mall-iloilo", self.date), fetch.call_args_list)
+        self.assertNotIn("Vista Mall Iloilo", output)
+
+    def test_shangrila_plaza_renders_under_metro_manila(self):
+        def source(slug, date):
+            return self.shangrila_data() if slug == "shangri-la-plaza" else None
+        with patch.object(builder, "fetch_ctc", side_effect=source) as fetch, \
+                patch.object(builder, "imdb_lookup", return_value=None):
+            output = builder.build(self.date)
+        self.assertIn(call("shangri-la-plaza", self.date), fetch.call_args_list)
+        self.assertIn('data-theater="Shangri-La Plaza" data-city="metro-manila"', output)
+        self.assertIn('<option value="Shangri-La Plaza" data-city="metro-manila">Shangri-La Plaza</option>', output)
+        self.assertIn('<p class="address">EDSA cor. Shaw Blvd.</p>', output)
+        self.assertIn('data-label="Cinema">Red Carpet Cinema 3</td>', output)
+        self.assertIn('data-label="Showtimes">2:00 PM, 5:00 PM, 7:55 PM</td>', output)
+
+    def test_shangrila_plaza_fetch_failure_uses_fallback_name(self):
+        with patch.object(builder, "fetch_ctc", return_value=None), \
+                patch.object(builder, "imdb_lookup", return_value=None):
+            output = builder.build(self.date)
+        self.assertIn('theater-error" data-theater="Shangri-La Plaza" data-city="metro-manila"', output)
+        self.assertIn('Could not load schedule for <strong>Shangri-La Plaza</strong> today', output)
+
+
 if __name__ == "__main__":
     unittest.main()

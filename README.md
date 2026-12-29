@@ -29,11 +29,11 @@ Static, auto-refreshing page of today's movie schedules for a small list of Metr
 | Trinoma | `trinoma-mall` |
 | UP Town Center | `up-town-center` |
 | [Gateway Mall (Cubao, Quezon City)](https://www.clickthecity.com/movies/theaters/gateway-mall) | `gateway-mall` |
+| [Shangri-La Plaza (Mandaluyong)](https://www.clickthecity.com/movies/theaters/shangri-la-plaza) | `shangri-la-plaza` |
 | SM City Iloilo | `sm-city-iloilo` |
 | Robinsons Place Iloilo | `robinsons-place-iloilo` |
 | Robinsons Place Jaro | `robinsons-place-jaro` |
 | Festive Walk Iloilo | `festive-walk-iloilo` |
-| Vista Mall Iloilo | `vista-mall-iloilo` |
 
 Gateway Mall is part of Araneta City's [Gateway Cineplex 18](https://www.aranetacity.com/cinema).
 ClickTheCity lists [Gateway Mall](https://www.clickthecity.com/movies/theaters/gateway-mall)
