@@ -267,6 +267,7 @@ class CorrectnessFixTests(unittest.TestCase):
             }],
         }
         with patch.object(builder, "fetch_ctc", return_value=data), \
+                patch.object(builder, "fetch_fallback", return_value=None), \
                 patch.object(builder, "imdb_lookup", return_value=None):
             output = builder.build(self.date)
         self.assertIn('data-label="Showtimes"></td>', output)
@@ -809,6 +810,178 @@ class OperatorFallbackTests(unittest.TestCase):
             {"MovieName": "Bad Schedules", "BranchList": [{"BranchKey": 2, "CinemaList": [{"Cinema": 7, "ScheduleList": None}]}]},
         ]
         self.assertEqual(builder.megaworld_index(malformed, 2, self.date), {})
+
+    def test_empty_showtime_array_triggers_fallback_while_usable_row_keeps_primary(self):
+        theaters = [{
+            "ctc_slug": "opus-mall",
+            "fallback_name": "Opus Mall",
+            "fallback_address": "Bridgetowne QC",
+            "fallback": {"provider": "robinsons", "branch_key": 42},
+            "city": "metro-manila",
+        }]
+        blank_times_ctc = {
+            "theater": {"name": "Opus Mall", "address": "Bridgetowne QC"},
+            "now_showing": [{"movieId": 1, "title": "A"}],
+            "schedules": [{"date": self.date, "movieId": 1, "theaterName": "Cinema 1", "showtimes": []}],
+        }
+        fb_payload = (
+            "Robinsons Movieworld",
+            {
+                "rmw-0": {
+                    "raw_title": "Fallback Movie",
+                    "rating": "PG",
+                    "runtime": "1 hr 45 min",
+                    "cinema_rows": [("Cinema 3", ["3:15 PM"])],
+                }
+            },
+        )
+        with patch.object(builder, "THEATERS", theaters), \
+                patch.object(builder, "fetch_ctc", return_value=blank_times_ctc), \
+                patch.object(builder, "fetch_fallback", return_value=fb_payload) as mock_fb, \
+                patch.object(builder, "imdb_lookup", return_value=None):
+            output = builder.build(self.date)
+
+        mock_fb.assert_called_once()
+        self.assertIn("Schedule via Robinsons Movieworld (ClickTheCity had no schedule).", output)
+        self.assertIn('data-label="Movie">Fallback Movie</td>', output)
+        self.assertIn('data-label="Showtimes">3:15 PM</td>', output)
+
+        mixed_times_ctc = {
+            "theater": {"name": "Opus Mall", "address": "Bridgetowne QC"},
+            "now_showing": [
+                {"movieId": 1, "title": "Empty Row"},
+                {"movieId": 2, "title": "Live Row"},
+            ],
+            "schedules": [
+                {"date": self.date, "movieId": 1, "theaterName": "Cinema 1", "showtimes": []},
+                {"date": self.date, "movieId": 2, "theaterName": "Cinema 2", "showtimes": ["5:00 PM"]},
+            ],
+        }
+        with patch.object(builder, "THEATERS", theaters), \
+                patch.object(builder, "fetch_ctc", return_value=mixed_times_ctc), \
+                patch.object(builder, "fetch_fallback", return_value=fb_payload) as mock_fb_mixed, \
+                patch.object(builder, "imdb_lookup", return_value=None):
+            mixed_output = builder.build(self.date)
+
+        mock_fb_mixed.assert_not_called()
+        self.assertNotIn("fallback-note", mixed_output)
+        self.assertIn('data-label="Showtimes">5:00 PM</td>', mixed_output)
+
+    def test_incomplete_primary_without_theater_metadata_uses_configured_metadata_and_keeps_neighbor(self):
+        theaters = [
+            {
+                "ctc_slug": "opus-mall",
+                "fallback_name": "Opus Mall",
+                "fallback_address": "Bridgetowne Blvd., QC",
+                "fallback": {"provider": "robinsons", "branch_key": 42},
+                "city": "metro-manila",
+            },
+            {
+                "ctc_slug": "gateway-mall",
+                "fallback_name": "Gateway Mall",
+                "city": "metro-manila",
+            },
+        ]
+        incomplete_opus = {"status": True, "now_showing": [], "schedules": []}
+        healthy_gateway = {
+            "theater": {"name": "Gateway Mall", "address": "Araneta Center, Cubao"},
+            "now_showing": [{"movieId": 1, "title": "Gateway Film", "mtrcb_rating": "PG", "running_time": "2 hrs"}],
+            "schedules": [{"movieId": 1, "date": self.date, "theaterName": "Cinema 1", "showtimes": ["4:00 PM"]}],
+        }
+        fb_payload = (
+            "Robinsons Movieworld",
+            {
+                "rmw-0": {
+                    "raw_title": "Opus Fallback Film",
+                    "rating": "PG",
+                    "runtime": "2 hrs",
+                    "cinema_rows": [("Cinema 2", ["7:00 PM"])],
+                }
+            },
+        )
+
+        with patch.object(builder, "THEATERS", theaters), \
+                patch.object(
+                    builder,
+                    "fetch_ctc",
+                    side_effect=lambda slug, date: incomplete_opus if slug == "opus-mall" else healthy_gateway,
+                ), \
+                patch.object(builder, "fetch_fallback", return_value=fb_payload) as mock_fb, \
+                patch.object(builder, "imdb_lookup", return_value=None):
+            output = builder.build(self.date)
+
+        mock_fb.assert_called_once()
+        self.assertIn('data-theater="Opus Mall" data-city="metro-manila"', output)
+        self.assertIn('<p class="address">Bridgetowne Blvd., QC</p>', output)
+        self.assertIn('data-label="Movie">Opus Fallback Film</td>', output)
+        self.assertIn('data-label="Movie">Gateway Film</td>', output)
+
+    def test_malformed_primary_null_schedules_recovers_via_fallback_or_isolates_with_healthy_neighbor(self):
+        theaters = [
+            {
+                "ctc_slug": "opus-mall",
+                "fallback_name": "Opus Mall",
+                "fallback_address": "Bridgetowne Blvd., QC",
+                "fallback": {"provider": "robinsons", "branch_key": 42},
+                "city": "metro-manila",
+            },
+            {
+                "ctc_slug": "gateway-mall",
+                "fallback_name": "Gateway Mall",
+                "city": "metro-manila",
+            },
+        ]
+        corrupt_opus = {
+            "status": True,
+            "theater": {"name": "Opus Mall", "address": "QC"},
+            "now_showing": [],
+            "schedules": None,
+        }
+        healthy_gateway = {
+            "theater": {"name": "Gateway Mall", "address": "Cubao"},
+            "now_showing": [{"movieId": 1, "title": "Gateway Film", "mtrcb_rating": "G", "running_time": "1 hr 30 min"}],
+            "schedules": [{"movieId": 1, "date": self.date, "theaterName": "Cinema 1", "showtimes": ["2:00 PM"]}],
+        }
+        fb_payload = (
+            "Robinsons Movieworld",
+            {
+                "rmw-0": {
+                    "raw_title": "Recovered Film",
+                    "rating": "PG",
+                    "runtime": "1 hr 55 min",
+                    "cinema_rows": [("Cinema 1", ["6:30 PM"])],
+                }
+            },
+        )
+
+        with patch.object(builder, "THEATERS", theaters), \
+                patch.object(
+                    builder,
+                    "fetch_ctc",
+                    side_effect=lambda slug, date: corrupt_opus if slug == "opus-mall" else healthy_gateway,
+                ), \
+                patch.object(builder, "fetch_fallback", return_value=fb_payload) as mock_fb, \
+                patch.object(builder, "imdb_lookup", return_value=None):
+            recovered = builder.build(self.date)
+
+        mock_fb.assert_called_once()
+        self.assertIn("Schedule via Robinsons Movieworld (ClickTheCity unavailable).", recovered)
+        self.assertIn('data-label="Movie">Recovered Film</td>', recovered)
+        self.assertIn('data-label="Movie">Gateway Film</td>', recovered)
+
+        with patch.object(builder, "THEATERS", theaters), \
+                patch.object(
+                    builder,
+                    "fetch_ctc",
+                    side_effect=lambda slug, date: corrupt_opus if slug == "opus-mall" else healthy_gateway,
+                ), \
+                patch.object(builder, "fetch_fallback", return_value=None), \
+                patch.object(builder, "imdb_lookup", return_value=None):
+            isolated = builder.build(self.date)
+
+        self.assertIn('theater-error" data-theater="Opus Mall" data-city="metro-manila"', isolated)
+        self.assertIn("Could not load schedule for <strong>Opus Mall</strong> today", isolated)
+        self.assertIn('data-label="Movie">Gateway Film</td>', isolated)
 
 
 if __name__ == "__main__":

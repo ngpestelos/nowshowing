@@ -255,30 +255,90 @@ def fetch_ctc(slug: str, date: str) -> dict | None:
     except Exception as e:
         print(f"WARN: ClickTheCity fetch failed for {slug}: {e}")
         return None
-    if not data.get("status"):
+    if not isinstance(data, dict) or not data.get("status"):
         print(f"WARN: ClickTheCity returned status=false for {slug}")
         return None
     return data
 
 
+def _is_valid_ctc_payload(data: object) -> bool:
+    return (
+        isinstance(data, dict)
+        and isinstance(data.get("now_showing"), list)
+        and isinstance(data.get("schedules"), list)
+    )
+
+
+def _has_usable_showtimes(index: dict | None) -> bool:
+    if not isinstance(index, dict):
+        return False
+    for entry in index.values():
+        if not isinstance(entry, dict):
+            continue
+        for _, showtimes in entry.get("cinema_rows") or []:
+            if isinstance(showtimes, (list, tuple)) and any(
+                isinstance(st, str) and st.strip() for st in showtimes
+            ):
+                return True
+    return False
+
+
+def _resolve_theater_meta(theater: dict, ctc_data: dict | None) -> tuple[str, str]:
+    meta = ctc_data.get("theater") if isinstance(ctc_data, dict) else None
+    if not isinstance(meta, dict):
+        meta = {}
+    ctc_name = meta.get("name").strip() if isinstance(meta.get("name"), str) else ""
+    ctc_address = meta.get("address").strip() if isinstance(meta.get("address"), str) else ""
+    name = theater.get("display_name") or ctc_name or theater["fallback_name"]
+    address = ctc_address or theater.get("fallback_address", "")
+    return name, address
+
+
 def ctc_index(data: dict, date: str) -> dict:
     """movieId -> {raw_title, rating, runtime, cinema_rows}"""
-    movies = {m["movieId"]: m for m in data["now_showing"]}
+    if not isinstance(data, dict):
+        return {}
+    now_showing = data.get("now_showing")
+    schedules = data.get("schedules")
+    if not isinstance(schedules, list):
+        return {}
+    movies = {}
+    if isinstance(now_showing, list):
+        for m in now_showing:
+            if not isinstance(m, dict):
+                continue
+            movie_id = m.get("movieId")
+            if movie_id is None:
+                continue
+            try:
+                hash(movie_id)
+            except TypeError:
+                continue
+            movies[movie_id] = m
     index = {}
-    for s in data["schedules"]:
-        if s["date"] != date:
+    for s in schedules:
+        if not isinstance(s, dict) or s.get("date") != date:
             continue
-        movie_id = s["movieId"]
+        movie_id = s.get("movieId")
+        if movie_id is None:
+            continue
+        try:
+            hash(movie_id)
+        except TypeError:
+            continue
         movie = movies.get(movie_id, {})
-        raw_title = movie.get("title", f"Movie #{movie_id}")
+        raw_title = movie.get("title")
+        if not isinstance(raw_title, str) or not raw_title.strip():
+            raw_title = f"Movie #{movie_id}"
         entry = index.setdefault(movie_id, {
             "raw_title": raw_title,
             "rating": movie.get("mtrcb_rating", ""),
             "runtime": movie.get("running_time", ""),
             "cinema_rows": [],
         })
-        cinema = s["theaterName"].lstrip("- ").strip()
-        entry["cinema_rows"].append((cinema, s["showtimes"]))
+        raw_cinema = s.get("theaterName")
+        cinema = (raw_cinema.lstrip("- ").strip() if isinstance(raw_cinema, str) else "") or "Cinema"
+        entry["cinema_rows"].append((cinema, s.get("showtimes")))
     return index
 
 
@@ -712,15 +772,34 @@ def build(date: str) -> str:
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=FETCH_WORKERS) as pool:
         ctc_futures = [pool.submit(fetch_ctc, theater["ctc_slug"], date) for theater in THEATERS]
-        ctc_results = [future.result() for future in ctc_futures]
+        ctc_results = []
+        for theater, future in zip(THEATERS, ctc_futures):
+            try:
+                ctc_results.append(future.result())
+            except Exception as e:
+                print(f"WARN: ClickTheCity fetch failed for {theater['ctc_slug']}: {e}")
+                ctc_results.append(None)
 
         indexed = []
         fallback_indices = []
         for pos, (theater, ctc_data) in enumerate(zip(THEATERS, ctc_results)):
+            if _is_valid_ctc_payload(ctc_data):
+                try:
+                    ctc = ctc_index(ctc_data, date)
+                except Exception as e:
+                    print(f"WARN: ClickTheCity parse failed for {theater['ctc_slug']}: {e}")
+                    ctc_data = None
+                    ctc = None
+            elif ctc_data is not None:
+                print(f"WARN: ClickTheCity returned malformed payload for {theater['ctc_slug']}")
+                ctc_data = None
+                ctc = None
+            else:
+                ctc = None
+
             if ctc_data is not None:
-                ctc = ctc_index(ctc_data, date)
                 indexed.append([theater, ctc_data, ctc, None, False])
-                if not ctc and theater.get("fallback"):
+                if not _has_usable_showtimes(ctc) and theater.get("fallback"):
                     fallback_indices.append(pos)
             else:
                 indexed.append([theater, None, None, None, False])
@@ -745,7 +824,11 @@ def build(date: str) -> str:
                     slug = indexed[pos][0]["ctc_slug"]
                     print(f"WARN: Fallback failed for {slug}: {e}")
                     fb_result = None
-                if fb_result is not None:
+                if (
+                    isinstance(fb_result, tuple)
+                    and len(fb_result) == 2
+                    and _has_usable_showtimes(fb_result[1])
+                ):
                     source_label, fb_index = fb_result
                     reason = "ClickTheCity had no schedule" if indexed[pos][1] is not None else "ClickTheCity unavailable"
                     indexed[pos][2] = fb_index
@@ -763,20 +846,19 @@ def build(date: str) -> str:
             norm: pool.submit(imdb_lookup, raw_title, year_hint=year_hint)
             for norm, raw_title in unique_titles.items()
         }
-        imdb_results = {norm: future.result() for norm, future in imdb_futures.items()}
+        imdb_results = {}
+        for norm, future in imdb_futures.items():
+            try:
+                imdb_results[norm] = future.result()
+            except Exception as e:
+                print(f"WARN: IMDb lookup failed for {norm!r}: {e}")
+                imdb_results[norm] = None
 
     sections = []  # list of (display_name, city, html) — sorted by name before assembly
     for theater, ctc_data, ctc, fallback_note, fallback_failed in indexed:
         city = theater["city"]
+        name, address = _resolve_theater_meta(theater, ctc_data)
         if not fallback_failed and (ctc_data is not None or ctc is not None):
-            name = theater.get("display_name") or (
-                ctc_data["theater"]["name"] if ctc_data is not None else theater["fallback_name"]
-            )
-            address = (
-                ctc_data["theater"]["address"]
-                if ctc_data is not None
-                else theater.get("fallback_address", "")
-            )
             sections.append((
                 name,
                 city,
@@ -791,13 +873,6 @@ def build(date: str) -> str:
                 ),
             ))
         else:
-            name = theater.get("display_name") or (
-                ctc_data["theater"]["name"]
-                if isinstance(ctc_data, dict)
-                and isinstance(ctc_data.get("theater"), dict)
-                and isinstance(ctc_data["theater"].get("name"), str)
-                else theater["fallback_name"]
-            )
             if fallback_failed:
                 detail = (
                     "ClickTheCity had no schedule and operator fallback unavailable"
