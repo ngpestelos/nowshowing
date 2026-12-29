@@ -133,6 +133,13 @@ body:not([data-city]) section.theater:not([data-city="metro-manila"]) {
   margin-top: 0;
 }
 
+.fallback-note {
+  color: var(--muted);
+  font-size: 0.85rem;
+  font-style: italic;
+  margin: -0.4rem 0 0.5rem;
+}
+
 .imdb-link {
   font-size: 0.7rem;
   font-weight: 700;
