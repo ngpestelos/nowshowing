@@ -1,6 +1,8 @@
 import datetime
 import io
 import json
+import threading
+import time
 import unittest
 from unittest.mock import call, patch
 
@@ -314,6 +316,74 @@ class CorrectnessFixTests(unittest.TestCase):
             requested_url,
             "https://v3.sg.media-imdb.com/suggestion/2/2nd_miracle_in_cell_no_7.json",
         )
+
+
+class ConcurrentFetchTests(unittest.TestCase):
+    date = "2026-12-29"
+
+    def test_concurrent_fetches_deduplicate_imdb_and_tolerate_partial_failures(self):
+        theaters = [
+            {"ctc_slug": "theater-b", "fallback_name": "Theater B", "city": "metro-manila"},
+            {"ctc_slug": "theater-fail", "fallback_name": "Theater Fail", "city": "metro-manila"},
+            {"ctc_slug": "theater-a", "fallback_name": "Theater A", "city": "metro-manila"},
+        ]
+        barrier = threading.Barrier(3, timeout=2)
+
+        def fake_ctc(slug, date):
+            # Proves all 3 theaters are fetched concurrently (sequential would time out on the barrier).
+            barrier.wait()
+            if slug == "theater-fail":
+                return None
+            if slug == "theater-b":
+                time.sleep(0.02)
+                return {
+                    "theater": {"name": "Theater B", "address": "Addr B"},
+                    "now_showing": [
+                        {"movieId": 1, "title": "Shared Movie", "mtrcb_rating": "PG", "running_time": "2 hrs"},
+                        {"movieId": 2, "title": "Miss Movie", "mtrcb_rating": "G", "running_time": "1 hr 30 min"},
+                    ],
+                    "schedules": [
+                        {"movieId": 1, "date": self.date, "theaterName": "Cinema 1", "showtimes": ["1:00 PM"]},
+                        {"movieId": 2, "date": self.date, "theaterName": "Cinema 2", "showtimes": ["3:00 PM"]},
+                    ],
+                }
+            return {
+                "theater": {"name": "Theater A", "address": "Addr A"},
+                "now_showing": [
+                    {"movieId": 10, "title": "Shared Movie", "mtrcb_rating": "PG", "running_time": "2 hrs"},
+                ],
+                "schedules": [
+                    {"movieId": 10, "date": self.date, "theaterName": "Cinema 1", "showtimes": ["2:00 PM"]},
+                ],
+            }
+
+        imdb_barrier = threading.Barrier(2, timeout=2)
+        imdb_calls = []
+        imdb_calls_lock = threading.Lock()
+
+        def fake_imdb(title, year_hint=None):
+            with imdb_calls_lock:
+                imdb_calls.append((title, year_hint))
+            imdb_barrier.wait()
+            if title == "Shared Movie":
+                return ("tt9999999", False)
+            return None
+
+        with patch.object(builder, "THEATERS", theaters), \
+                patch.object(builder, "fetch_ctc", side_effect=fake_ctc), \
+                patch.object(builder, "imdb_lookup", side_effect=fake_imdb):
+            output = builder.build(self.date)
+
+        # Unique titles resolved once each with explicit year_hint
+        self.assertEqual(sorted(imdb_calls), [("Miss Movie", 2026), ("Shared Movie", 2026)])
+        # Deterministic alphabetical section order despite out-of-order completion
+        pos_a = output.index('data-theater="Theater A"')
+        pos_b = output.index('data-theater="Theater B"')
+        pos_fail = output.index('data-theater="Theater Fail"')
+        self.assertTrue(pos_a < pos_b < pos_fail)
+        self.assertIn("https://www.imdb.com/title/tt9999999/", output)
+        self.assertIn("Could not load schedule for <strong>Theater Fail</strong> today", output)
+        self.assertIn('data-label="Movie">Miss Movie</td>', output)
 
 
 if __name__ == "__main__":

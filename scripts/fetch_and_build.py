@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Fetch today's schedules from ClickTheCity and rebuild index.html."""
+import concurrent.futures
 import datetime
 import html
 import json
 import pathlib
 import re
+import threading
 import urllib.parse
 import urllib.request
 import zoneinfo
@@ -158,7 +160,9 @@ def natural_sort_key(s: str) -> list:
 
 
 IMDB_SUGGESTION_URL = "https://v3.sg.media-imdb.com/suggestion/{first_char}/{query}.json"
+FETCH_WORKERS = 8
 _imdb_cache: dict[tuple[str, int], tuple[str, bool] | None] = {}
+_imdb_cache_lock = threading.Lock()
 
 
 def _resolve_year_hint(year_hint: int | None) -> int:
@@ -203,9 +207,13 @@ def _fetch_imdb_id(title: str, year_hint: int | None = None) -> tuple[str, bool]
 def imdb_lookup(title: str, year_hint: int | None = None) -> tuple[str, bool] | None:
     resolved_year = _resolve_year_hint(year_hint)
     key = (normalize_title(title), resolved_year)
-    if key not in _imdb_cache:
-        _imdb_cache[key] = _fetch_imdb_id(title, year_hint=resolved_year)
-    return _imdb_cache[key]
+    with _imdb_cache_lock:
+        if key in _imdb_cache:
+            return _imdb_cache[key]
+    result = _fetch_imdb_id(title, year_hint=resolved_year)
+    with _imdb_cache_lock:
+        _imdb_cache[key] = result
+    return result
 
 
 def imdb_link_html(imdb: tuple | None) -> str:
@@ -263,11 +271,20 @@ def ctc_index(data: dict, date: str) -> dict:
 # --- Rendering ------------------------------------------------------------
 
 def render_theater(
-    name: str, address: str, ctc: dict, city: str, year_hint: int | None = None
+    name: str,
+    address: str,
+    ctc: dict,
+    city: str,
+    year_hint: int | None = None,
+    imdb_results: dict[str, tuple[str, bool] | None] | None = None,
 ) -> str:
     rows_data = []
     for entry in ctc.values():
-        imdb = imdb_link_html(imdb_lookup(entry["raw_title"], year_hint=year_hint))
+        if imdb_results is not None:
+            imdb_match = imdb_results.get(normalize_title(entry["raw_title"]))
+        else:
+            imdb_match = imdb_lookup(entry["raw_title"], year_hint=year_hint)
+        imdb = imdb_link_html(imdb_match)
         for cinema, showtimes in entry["cinema_rows"]:
             rows_data.append((cinema, entry["raw_title"], entry["rating"], entry["runtime"], imdb, showtimes))
 
@@ -318,16 +335,45 @@ def build(date: str) -> str:
     for t in THEATERS:
         if t.get("city") not in CITY_KEYS:
             raise ValueError(f"theater {t.get('ctc_slug')!r} has invalid city {t.get('city')!r}")
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=FETCH_WORKERS) as pool:
+        ctc_futures = [pool.submit(fetch_ctc, theater["ctc_slug"], date) for theater in THEATERS]
+        ctc_results = [future.result() for future in ctc_futures]
+
+        indexed = []
+        unique_titles: dict[str, str] = {}
+        for theater, ctc_data in zip(THEATERS, ctc_results):
+            if ctc_data is not None:
+                ctc = ctc_index(ctc_data, date)
+                for entry in ctc.values():
+                    unique_titles.setdefault(normalize_title(entry["raw_title"]), entry["raw_title"])
+                indexed.append((theater, ctc_data, ctc))
+            else:
+                indexed.append((theater, None, None))
+
+        imdb_futures = {
+            norm: pool.submit(imdb_lookup, raw_title, year_hint=year_hint)
+            for norm, raw_title in unique_titles.items()
+        }
+        imdb_results = {norm: future.result() for norm, future in imdb_futures.items()}
+
     sections = []  # list of (display_name, city, html) — sorted by name before assembly
-    for theater in THEATERS:
+    for theater, ctc_data, ctc in indexed:
         city = theater["city"]
-        ctc_data = fetch_ctc(theater["ctc_slug"], date)
         if ctc_data is not None:
-            ctc = ctc_index(ctc_data, date)
             name = theater.get("display_name") or ctc_data["theater"]["name"]
-            sections.append(
-                (name, city, render_theater(name, ctc_data["theater"]["address"], ctc, city, year_hint=year_hint))
-            )
+            sections.append((
+                name,
+                city,
+                render_theater(
+                    name,
+                    ctc_data["theater"]["address"],
+                    ctc,
+                    city,
+                    year_hint=year_hint,
+                    imdb_results=imdb_results,
+                ),
+            ))
         else:
             name = theater.get("display_name") or theater["fallback_name"]
             sections.append((
