@@ -89,6 +89,26 @@ THEATERS = [
         "city": "metro-manila",
     },
     {
+        "ctc_slug": "uptown-place-mall",
+        "fallback_name": "Uptown Mall",
+        "city": "metro-manila",
+    },
+    {
+        "ctc_slug": "opus-mall",
+        "fallback_name": "Opus Mall",
+        "city": "metro-manila",
+    },
+    {
+        "ctc_slug": "eastwood-mall",
+        "fallback_name": "Eastwood Mall",
+        "city": "metro-manila",
+    },
+    {
+        "ctc_slug": "sm-mall-of-asia",
+        "fallback_name": "SM Mall of Asia",
+        "city": "metro-manila",
+    },
+    {
         "ctc_slug": "sm-city-iloilo",
         "fallback_name": "SM City Iloilo",
         "city": "iloilo",
