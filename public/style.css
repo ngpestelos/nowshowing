@@ -79,10 +79,8 @@ body {
 }
 
 /* Before JS (and as a FOUC guard): show Metro Manila only by default.
-   JS sets body[data-city] and drives section.hidden for cinema/movie filters. */
-body:not([data-city]) section.theater[data-city="iloilo"],
-body[data-city="metro-manila"] section.theater[data-city="iloilo"],
-body[data-city="iloilo"] section.theater[data-city="metro-manila"] {
+   JS sets body[data-city] and drives section.hidden for city/cinema/movie filters. */
+body:not([data-city]) section.theater:not([data-city="metro-manila"]) {
   display: none !important;
 }
 
