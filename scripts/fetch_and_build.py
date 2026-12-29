@@ -81,6 +81,11 @@ THEATERS = [
         "city": "metro-manila",
     },
     {
+        "ctc_slug": "shangri-la-plaza",
+        "fallback_name": "Shangri-La Plaza",
+        "city": "metro-manila",
+    },
+    {
         "ctc_slug": "sm-city-iloilo",
         "fallback_name": "SM City Iloilo",
         "city": "iloilo",
@@ -98,11 +103,6 @@ THEATERS = [
     {
         "ctc_slug": "festive-walk-iloilo",
         "fallback_name": "Festive Walk Iloilo",
-        "city": "iloilo",
-    },
-    {
-        "ctc_slug": "vista-mall-iloilo",
-        "fallback_name": "Vista Mall Iloilo",
         "city": "iloilo",
     },
 ]
