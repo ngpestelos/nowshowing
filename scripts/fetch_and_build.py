@@ -527,7 +527,9 @@ def build(date: str) -> str:
 
 
 UPDATED_TS_RE = re.compile(
-    r'(<p class="updated">Schedules for [^<]*&middot; last updated )[^<]*(</p>)'
+    r'(<p class="updated">Schedules for \d{4}-\d{2}-\d{2} &middot; last updated )'
+    r'\d{4}-\d{2}-\d{2} \d{2}:\d{2} [A-Za-z0-9_+-]+'
+    r'(</p>)'
 )
 
 

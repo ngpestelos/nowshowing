@@ -470,6 +470,24 @@ class WriteIfChangedTests(unittest.TestCase):
             self.assertTrue(builder.write_if_changed(path, changed))
             self.assertEqual(path.read_text(encoding="utf-8"), changed)
 
+    def test_writes_when_wording_after_timestamp_changes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / "index.html"
+            first = self.sample_html("2026-12-29", "2026-12-29 06:17 PST")
+            wording_changed = first.replace("PST</p>", "PST (estimated)</p>")
+            path.write_text(first, encoding="utf-8")
+            self.assertTrue(builder.write_if_changed(path, wording_changed))
+            self.assertEqual(path.read_text(encoding="utf-8"), wording_changed)
+
+    def test_skips_numeric_timezone_offset_timestamp_change(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / "index.html"
+            first = self.sample_html("2026-12-29", "2026-12-29 06:17 +08")
+            second = self.sample_html("2026-12-29", "2026-12-29 13:17 PST")
+            path.write_text(first, encoding="utf-8")
+            self.assertFalse(builder.write_if_changed(path, second))
+            self.assertEqual(path.read_text(encoding="utf-8"), first)
+
 
 if __name__ == "__main__":
     unittest.main()
