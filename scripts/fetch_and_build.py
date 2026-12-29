@@ -144,21 +144,9 @@ CTC_API_URL = "https://www.clickthecity.com/api/movies/theater/{slug}?date={date
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 MANILA = zoneinfo.ZoneInfo("Asia/Manila")
 
-STUDIO_PREFIXES = ["disney:", "marvel studios'", "marvel studios:", "pixar's", "20th century studios'"]
-QUALIFIER_SUFFIXES = [" - live action", " (2d)", " (3d)", " (imax)"]
-
-
 def normalize_title(title: str) -> str:
-    t = title.lower().strip()
-    for p in STUDIO_PREFIXES:
-        if t.startswith(p):
-            t = t[len(p):].strip()
-    for s in QUALIFIER_SUFFIXES:
-        if t.endswith(s):
-            t = t[: -len(s)].strip()
-    t = re.sub(r"[^\w\s]", "", t)
-    t = re.sub(r"\s+", " ", t).strip()
-    return t
+    t = re.sub(r"[^\w\s]", "", title.lower())
+    return re.sub(r"\s+", " ", t).strip()
 
 
 def natural_sort_key(s: str) -> list:
@@ -243,16 +231,16 @@ def fetch_ctc(slug: str, date: str) -> dict | None:
 
 
 def ctc_index(data: dict, date: str) -> dict:
-    """normalized_title -> {raw_title, rating, runtime, cinema_rows}"""
+    """movieId -> {raw_title, rating, runtime, cinema_rows}"""
     movies = {m["movieId"]: m for m in data["now_showing"]}
     index = {}
     for s in data["schedules"]:
         if s["date"] != date:
             continue
-        movie = movies.get(s["movieId"], {})
-        raw_title = movie.get("title", f"Movie #{s['movieId']}")
-        key = normalize_title(raw_title)
-        entry = index.setdefault(key, {
+        movie_id = s["movieId"]
+        movie = movies.get(movie_id, {})
+        raw_title = movie.get("title", f"Movie #{movie_id}")
+        entry = index.setdefault(movie_id, {
             "raw_title": raw_title,
             "rating": movie.get("mtrcb_rating", ""),
             "runtime": movie.get("running_time", ""),
@@ -280,7 +268,7 @@ def render_theater(name: str, address: str, ctc: dict, city: str) -> str:
         rating = rating if isinstance(rating, str) else ""
         runtime = runtime if isinstance(runtime, str) else ""
         rows.append(
-            f'<tr data-title="{html.escape(title.lower())}" data-cinema="{html.escape(cinema.lower())}">'
+            f'<tr data-title="{html.escape(title.lower())}">'
             f'<td class="title" data-label="Movie">{html.escape(title)}{imdb}</td>'
             f'<td class="meta" data-label="Rating / Runtime">{html.escape(rating)} &middot; {html.escape(runtime)}</td>'
             f'<td class="cinema" data-label="Cinema">{html.escape(cinema)}</td>'
@@ -342,6 +330,7 @@ def build(date: str) -> str:
     city_options = "\n".join(
         f'<option value="{html.escape(k)}">{html.escape(label)}</option>' for k, label in CITIES
     )
+    valid_cities = [k for k, _ in CITIES]
     default_city = DEFAULT_CITY
     now = datetime.datetime.now(MANILA).strftime("%Y-%m-%d %H:%M %Z")
     return f"""<!doctype html>
@@ -383,6 +372,7 @@ def build(date: str) -> str:
 <button type="button" id="back-to-top" class="back-to-top" aria-label="Back to top">&uarr;</button>
 <script>
 (function() {{
+  var VALID_CITIES = {json.dumps(valid_cities)};
   var DEFAULT_CITY = {json.dumps(default_city)};
   var movieInput = document.getElementById('movie-filter');
   var cinemaSelect = document.getElementById('cinema-filter');
@@ -394,7 +384,7 @@ def build(date: str) -> str:
   var allCinemaOptions = Array.prototype.slice.call(cinemaSelect.querySelectorAll('option[data-city]'));
 
   function isValidCity(city) {{
-    return city === 'metro-manila' || city === 'iloilo';
+    return VALID_CITIES.indexOf(city) !== -1;
   }}
 
   function resolveCity() {{
@@ -449,17 +439,6 @@ def build(date: str) -> str:
     var movieQuery = movieInput.value.trim().toLowerCase();
     var cinemaChoice = cinemaSelect.value;
     var anySectionVisible = false;
-
-    if (cinemaChoice) {{
-      var selectedOpt = null;
-      Array.prototype.forEach.call(cinemaSelect.options, function(opt) {{
-        if (opt.value === cinemaChoice) selectedOpt = opt;
-      }});
-      if (!selectedOpt || selectedOpt.dataset.city !== cityChoice) {{
-        cinemaSelect.value = '';
-        cinemaChoice = '';
-      }}
-    }}
 
     sections.forEach(function(section) {{
       if (section.dataset.city !== cityChoice) {{

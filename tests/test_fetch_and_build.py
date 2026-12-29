@@ -88,7 +88,8 @@ class GatewayMallTests(unittest.TestCase):
         output = self.build_gateway(self.gateway_data())
         self.assertIn('data-theater="Gateway Mall" data-city="metro-manila"', output)
         self.assertIn('<option value="Gateway Mall" data-city="metro-manila">Gateway Mall</option>', output)
-        self.assertIn('data-title="always yours, never mine" data-cinema="gateway cineplex 1"', output)
+        self.assertIn('<tr data-title="always yours, never mine">', output)
+        self.assertNotIn('data-cinema=', output)
         self.assertIn('data-label="Rating / Runtime">PG &middot; 1 hr 52 min</td>', output)
         self.assertIn('data-label="Cinema">Gateway Cineplex 1</td>', output)
         self.assertIn('data-label="Showtimes">1:45 PM, 4:05 PM, 6:20 PM</td>', output)
@@ -179,6 +180,45 @@ class ShangriLaAndVistaMallTests(unittest.TestCase):
             output = builder.build(self.date)
         self.assertIn('theater-error" data-theater="Shangri-La Plaza" data-city="metro-manila"', output)
         self.assertIn('Could not load schedule for <strong>Shangri-La Plaza</strong> today', output)
+
+
+class CleanupAndSingleSourceConfigTests(unittest.TestCase):
+    date = "2026-12-29"
+
+    def test_ctc_index_groups_by_movie_id(self):
+        data = {
+            "now_showing": [
+                {"movieId": 101, "title": "Alpha", "mtrcb_rating": "PG", "running_time": "1 hr 40 min"},
+                {"movieId": 102, "title": "Alpha", "mtrcb_rating": "R-13", "running_time": "2 hrs"},
+            ],
+            "schedules": [
+                {"movieId": 101, "date": self.date, "theaterName": "Cinema 1", "showtimes": ["1:00 PM"]},
+                {"movieId": 101, "date": self.date, "theaterName": "Cinema 2", "showtimes": ["3:00 PM"]},
+                {"movieId": 102, "date": self.date, "theaterName": "Cinema 3", "showtimes": ["5:00 PM"]},
+            ],
+        }
+        index = builder.ctc_index(data, self.date)
+        self.assertEqual(set(index.keys()), {101, 102})
+        self.assertEqual(index[101]["cinema_rows"], [("Cinema 1", ["1:00 PM"]), ("Cinema 2", ["3:00 PM"])])
+        self.assertEqual(index[102]["rating"], "R-13")
+
+    def test_inline_js_derives_valid_cities_from_cities_config(self):
+        cities = (("metro-manila", "Metro Manila"), ("iloilo", "Iloilo"), ("cebu", "Cebu"))
+        theaters = [{"ctc_slug": "cebu-cinema", "fallback_name": "Cebu Cinema", "city": "cebu"}]
+        with patch.object(builder, "CITIES", cities), \
+                patch.object(builder, "CITY_KEYS", {k for k, _ in cities}), \
+                patch.object(builder, "THEATERS", theaters), \
+                patch.object(builder, "fetch_ctc", return_value=None), \
+                patch.object(builder, "imdb_lookup", return_value=None):
+            output = builder.build(self.date)
+        self.assertIn('var VALID_CITIES = ["metro-manila", "iloilo", "cebu"];', output)
+        self.assertIn('<option value="cebu">Cebu</option>', output)
+        self.assertNotIn("city === 'metro-manila' || city === 'iloilo'", output)
+        self.assertNotIn("data-cinema=", output)
+
+    def test_removed_popcorn_title_lists_do_not_exist(self):
+        self.assertFalse(hasattr(builder, "STUDIO_PREFIXES"))
+        self.assertFalse(hasattr(builder, "QUALIFIER_SUFFIXES"))
 
 
 if __name__ == "__main__":
