@@ -526,11 +526,34 @@ def build(date: str) -> str:
 """
 
 
+UPDATED_TS_RE = re.compile(
+    r'(<p class="updated">Schedules for \d{4}-\d{2}-\d{2} &middot; last updated )'
+    r'\d{4}-\d{2}-\d{2} \d{2}:\d{2} [A-Za-z0-9_+-]+'
+    r'(</p>)'
+)
+
+
+def _strip_updated_timestamp(html_text: str) -> str:
+    return UPDATED_TS_RE.sub(r"\1\2", html_text, count=1)
+
+
+def write_if_changed(output_path: pathlib.Path, html_out: str) -> bool:
+    if output_path.exists():
+        existing = output_path.read_text(encoding="utf-8")
+        if _strip_updated_timestamp(existing) == _strip_updated_timestamp(html_out):
+            return False
+    output_path.write_text(html_out, encoding="utf-8")
+    return True
+
+
 def main():
     date = datetime.datetime.now(MANILA).strftime("%Y-%m-%d")
     html_out = build(date)
-    (REPO_ROOT / "public" / "index.html").write_text(html_out, encoding="utf-8")
-    print(f"Wrote public/index.html for {date}")
+    output_path = REPO_ROOT / "public" / "index.html"
+    if write_if_changed(output_path, html_out):
+        print(f"Wrote public/index.html for {date}")
+    else:
+        print(f"No schedule changes for {date}; skipped writing public/index.html")
 
 
 if __name__ == "__main__":
