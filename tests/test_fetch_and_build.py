@@ -406,7 +406,7 @@ class TicketPricingRemovalTests(unittest.TestCase):
             "schedules": [{"movieId": 1, "date": self.date, "theaterName": "The Screening Room 1", "showtimes": ["1:00 PM"]}],
         }
         empty_theater = {
-            "theater": {"name": "Power Plant", "address": "Rockwell"},
+            "theater": {"name": "SM MegaMall", "address": "EDSA cor. Julia Vargas Ave."},
             "now_showing": [],
             "schedules": [],
         }
@@ -414,7 +414,7 @@ class TicketPricingRemovalTests(unittest.TestCase):
         def source(slug, date):
             if slug == "ortigas-cinemas-estancia":
                 return estancia
-            if slug == "power-plant-mall":
+            if slug == "sm-megamall":
                 return empty_theater
             return None
 
@@ -694,6 +694,121 @@ class OperatorFallbackTests(unittest.TestCase):
         self.assertEqual(entry["raw_title"], "2ND MIRACLE IN CELL NO. 7")
         self.assertEqual(entry["rating"], "PG")
         self.assertEqual(entry["cinema_rows"], [("Premiere", ["2:30 PM", "8:00 PM"])])
+
+    def test_robinsons_null_data_is_isolated_and_preserves_healthy_neighbor(self):
+        theaters = [
+            {
+                "ctc_slug": "opus-mall",
+                "fallback_name": "Opus Mall",
+                "fallback_address": "Bridgetowne QC",
+                "fallback": {"provider": "robinsons", "branch_key": 42},
+                "city": "metro-manila",
+            },
+            {
+                "ctc_slug": "gateway-mall",
+                "fallback_name": "Gateway Mall",
+                "city": "metro-manila",
+            },
+        ]
+        healthy = {
+            "theater": {"name": "Gateway Mall", "address": "Araneta Center, Cubao"},
+            "now_showing": [{"movieId": 1, "title": "Healthy Film", "mtrcb_rating": "PG", "running_time": "2 hrs"}],
+            "schedules": [{"movieId": 1, "date": self.date, "theaterName": "Cinema 1", "showtimes": ["4:00 PM"]}],
+        }
+
+        def fake_ctc(slug, date):
+            return healthy if slug == "gateway-mall" else None
+
+        def fake_rmw(path):
+            if path.startswith("webservice/getmovieswithdetailsbybranch"):
+                return [{"Movie_Name": "A"}, {"Movie_Name": 123}]
+            if path.startswith("webservice/GetScreeningDetailsList"):
+                return {"Data": None}
+            return None
+
+        with patch.object(builder, "THEATERS", theaters), \
+                patch.object(builder, "fetch_ctc", side_effect=fake_ctc), \
+                patch.object(builder, "_robinsons_post_json", side_effect=fake_rmw), \
+                patch.object(builder, "imdb_lookup", return_value=None):
+            output = builder.build(self.date)
+
+        self.assertIn('theater-error" data-theater="Opus Mall" data-city="metro-manila"', output)
+        self.assertIn("Could not load schedule for <strong>Opus Mall</strong> today", output)
+        self.assertIn('data-label="Movie">Healthy Film</td>', output)
+
+    def test_fallback_exception_is_isolated_per_theater(self):
+        theaters = [
+            {
+                "ctc_slug": "opus-mall",
+                "fallback_name": "Opus Mall",
+                "fallback": {"provider": "robinsons", "branch_key": 42},
+                "city": "metro-manila",
+            },
+            {
+                "ctc_slug": "gateway-mall",
+                "fallback_name": "Gateway Mall",
+                "city": "metro-manila",
+            },
+        ]
+        healthy = {
+            "theater": {"name": "Gateway Mall", "address": "Cubao"},
+            "now_showing": [{"movieId": 1, "title": "Neighbor Movie", "mtrcb_rating": "G", "running_time": "1 hr 30 min"}],
+            "schedules": [{"movieId": 1, "date": self.date, "theaterName": "Cinema 2", "showtimes": ["6:00 PM"]}],
+        }
+
+        with patch.object(builder, "THEATERS", theaters), \
+                patch.object(builder, "fetch_ctc", side_effect=lambda slug, date: healthy if slug == "gateway-mall" else None), \
+                patch.object(builder, "fetch_fallback", side_effect=RuntimeError("unexpected parser error")), \
+                patch.object(builder, "imdb_lookup", return_value=None):
+            output = builder.build(self.date)
+
+        self.assertIn('theater-error" data-theater="Opus Mall" data-city="metro-manila"', output)
+        self.assertIn("Could not load schedule for <strong>Opus Mall</strong> today", output)
+        self.assertIn('data-label="Movie">Neighbor Movie</td>', output)
+
+    def test_empty_clickthecity_with_failed_fallback_shows_error_while_non_fallback_stays_empty(self):
+        theaters = [
+            {
+                "ctc_slug": "opus-mall",
+                "fallback_name": "Opus Mall",
+                "fallback_address": "Bridgetowne QC",
+                "fallback": {"provider": "robinsons", "branch_key": 42},
+                "city": "metro-manila",
+            },
+            {
+                "ctc_slug": "gateway-mall",
+                "fallback_name": "Gateway Mall",
+                "city": "metro-manila",
+            },
+        ]
+        empty_by_slug = {
+            "opus-mall": {"theater": {"name": "Opus Mall", "address": "QC"}, "now_showing": [], "schedules": []},
+            "gateway-mall": {"theater": {"name": "Gateway Mall", "address": "Cubao"}, "now_showing": [], "schedules": []},
+        }
+
+        with patch.object(builder, "THEATERS", theaters), \
+                patch.object(builder, "fetch_ctc", side_effect=lambda slug, date: empty_by_slug[slug]), \
+                patch.object(builder, "fetch_fallback", return_value=None), \
+                patch.object(builder, "imdb_lookup", return_value=None):
+            output = builder.build(self.date)
+
+        self.assertIn('theater-error" data-theater="Opus Mall" data-city="metro-manila"', output)
+        self.assertIn(
+            "Could not load schedule for <strong>Opus Mall</strong> today "
+            "(ClickTheCity had no schedule and operator fallback unavailable).",
+            output,
+        )
+        self.assertIn('data-theater="Gateway Mall" data-city="metro-manila"', output)
+        self.assertIn('<tr><td colspan="4" class="empty">No schedule available today.</td></tr>', output)
+
+    def test_megaworld_malformed_nested_fields_do_not_crash(self):
+        malformed = [
+            {"MovieName": 123, "BranchList": []},
+            {"MovieName": "Bad Branches", "BranchList": {"BranchKey": 2}},
+            {"MovieName": "Bad Cinemas", "BranchList": [{"BranchKey": 2, "CinemaList": "invalid"}]},
+            {"MovieName": "Bad Schedules", "BranchList": [{"BranchKey": 2, "CinemaList": [{"Cinema": 7, "ScheduleList": None}]}]},
+        ]
+        self.assertEqual(builder.megaworld_index(malformed, 2, self.date), {})
 
 
 if __name__ == "__main__":

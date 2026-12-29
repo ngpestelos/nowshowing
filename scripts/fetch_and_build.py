@@ -300,7 +300,10 @@ def _parse_dotnet_ms(value: str | None) -> datetime.datetime | None:
     if not m:
         return None
     ms = int(m.group(1))
-    return datetime.datetime.fromtimestamp(ms / 1000, tz=datetime.timezone.utc).astimezone(MANILA)
+    try:
+        return datetime.datetime.fromtimestamp(ms / 1000, tz=datetime.timezone.utc).astimezone(MANILA)
+    except (OverflowError, OSError, ValueError):
+        return None
 
 
 def _format_showtime(dt: datetime.datetime) -> str:
@@ -356,20 +359,31 @@ def megaworld_index(data: list, branch_key: int, date: str) -> dict:
     for idx, movie in enumerate(data):
         if not isinstance(movie, dict):
             continue
-        raw_title = (movie.get("MovieName") or "").strip()
+        raw_title = movie.get("MovieName").strip() if isinstance(movie.get("MovieName"), str) else ""
         if not raw_title:
             continue
         rating = movie.get("MtrcbRating") if isinstance(movie.get("MtrcbRating"), str) else ""
         cinema_times: dict[str, list[datetime.datetime]] = {}
         duration_mins: int | None = None
-        for branch in movie.get("BranchList") or []:
+        branch_list = movie.get("BranchList")
+        if not isinstance(branch_list, list):
+            continue
+        for branch in branch_list:
             if not isinstance(branch, dict) or branch.get("BranchKey") != branch_key:
                 continue
-            for cinema in branch.get("CinemaList") or []:
+            cinema_list = branch.get("CinemaList")
+            if not isinstance(cinema_list, list):
+                continue
+            for cinema in cinema_list:
                 if not isinstance(cinema, dict):
                     continue
-                cinema_name = (cinema.get("Cinema") or "").strip() or "Cinema"
-                for sched in cinema.get("ScheduleList") or []:
+                cinema_name = (
+                    cinema.get("Cinema").strip() if isinstance(cinema.get("Cinema"), str) else ""
+                ) or "Cinema"
+                schedule_list = cinema.get("ScheduleList")
+                if not isinstance(schedule_list, list):
+                    continue
+                for sched in schedule_list:
                     if not isinstance(sched, dict):
                         continue
                     start_dt = _parse_dotnet_ms(sched.get("StartTime"))
@@ -426,19 +440,21 @@ def fetch_robinsons(branch_key: int, date: str) -> dict | None:
     for idx, movie in enumerate(movies):
         if not isinstance(movie, dict):
             continue
-        raw_title = (movie.get("Movie_Name") or "").strip()
+        raw_title = movie.get("Movie_Name").strip() if isinstance(movie.get("Movie_Name"), str) else ""
         if not raw_title:
             continue
         details = _robinsons_post_json(
             f"webservice/GetScreeningDetailsList?branchKey={branch_key}&movieName={urllib.parse.quote(raw_title)}"
         )
-        items = details.get("Data", []) if isinstance(details, dict) else []
+        items = details.get("Data") if isinstance(details, dict) else None
+        if not isinstance(items, list):
+            continue
         movie_codes = []
         for item in items:
             if not isinstance(item, dict):
                 continue
             s_dt = _parse_dotnet_ms(item.get("ScreeningDate"))
-            code = (item.get("MovieCode") or "").strip()
+            code = item.get("MovieCode").strip() if isinstance(item.get("MovieCode"), str) else ""
             if s_dt is not None and s_dt.strftime("%Y-%m-%d") == date and code and code not in movie_codes:
                 movie_codes.append(code)
         if not movie_codes:
@@ -457,7 +473,9 @@ def fetch_robinsons(branch_key: int, date: str) -> dict | None:
                 start_dt = _parse_dotnet_ms(sched.get("Start_Time"))
                 if start_dt is None or start_dt.strftime("%Y-%m-%d") != date:
                     continue
-                cinema_name = (sched.get("Cinema_Name") or "").strip() or "Cinema"
+                cinema_name = (
+                    sched.get("Cinema_Name").strip() if isinstance(sched.get("Cinema_Name"), str) else ""
+                ) or "Cinema"
                 cinema_times.setdefault(cinema_name, []).append(start_dt)
         if not cinema_times:
             continue
@@ -611,18 +629,22 @@ def fetch_fallback(
     if not cfg:
         return None
     provider = cfg.get("provider")
-    if provider == "megaworld":
-        data = megaworld_session.get() if megaworld_session is not None else fetch_megaworld_all()
-        if not data:
-            return None
-        idx = megaworld_index(data, cfg["branch_key"], date)
-        return ("Megaworld Cinemas", idx) if idx else None
-    if provider == "robinsons":
-        idx = fetch_robinsons(cfg["branch_key"], date)
-        return ("Robinsons Movieworld", idx) if idx else None
-    if provider == "vista":
-        idx = fetch_vista(cfg["url"], date)
-        return (cfg.get("label") or "Operator site", idx) if idx else None
+    try:
+        if provider == "megaworld":
+            data = megaworld_session.get() if megaworld_session is not None else fetch_megaworld_all()
+            if not data:
+                return None
+            idx = megaworld_index(data, cfg["branch_key"], date)
+            return ("Megaworld Cinemas", idx) if idx else None
+        if provider == "robinsons":
+            idx = fetch_robinsons(cfg["branch_key"], date)
+            return ("Robinsons Movieworld", idx) if idx else None
+        if provider == "vista":
+            idx = fetch_vista(cfg["url"], date)
+            return (cfg.get("label") or "Operator site", idx) if idx else None
+    except Exception as e:
+        print(f"WARN: Fallback failed for {theater.get('ctc_slug', '<unknown>')}: {e}")
+        return None
     return None
 
 
@@ -697,11 +719,11 @@ def build(date: str) -> str:
         for pos, (theater, ctc_data) in enumerate(zip(THEATERS, ctc_results)):
             if ctc_data is not None:
                 ctc = ctc_index(ctc_data, date)
-                indexed.append([theater, ctc_data, ctc, None])
+                indexed.append([theater, ctc_data, ctc, None, False])
                 if not ctc and theater.get("fallback"):
                     fallback_indices.append(pos)
             else:
-                indexed.append([theater, None, None, None])
+                indexed.append([theater, None, None, None, False])
                 if theater.get("fallback"):
                     fallback_indices.append(pos)
 
@@ -717,15 +739,22 @@ def build(date: str) -> str:
                 for pos in fallback_indices
             }
             for pos, future in fb_futures.items():
-                fb_result = future.result()
+                try:
+                    fb_result = future.result()
+                except Exception as e:
+                    slug = indexed[pos][0]["ctc_slug"]
+                    print(f"WARN: Fallback failed for {slug}: {e}")
+                    fb_result = None
                 if fb_result is not None:
                     source_label, fb_index = fb_result
                     reason = "ClickTheCity had no schedule" if indexed[pos][1] is not None else "ClickTheCity unavailable"
                     indexed[pos][2] = fb_index
                     indexed[pos][3] = f"Schedule via {source_label} ({reason})."
+                else:
+                    indexed[pos][4] = True
 
         unique_titles: dict[str, str] = {}
-        for _, _, ctc, _ in indexed:
+        for _, _, ctc, _, _ in indexed:
             if ctc:
                 for entry in ctc.values():
                     unique_titles.setdefault(normalize_title(entry["raw_title"]), entry["raw_title"])
@@ -737,9 +766,9 @@ def build(date: str) -> str:
         imdb_results = {norm: future.result() for norm, future in imdb_futures.items()}
 
     sections = []  # list of (display_name, city, html) — sorted by name before assembly
-    for theater, ctc_data, ctc, fallback_note in indexed:
+    for theater, ctc_data, ctc, fallback_note, fallback_failed in indexed:
         city = theater["city"]
-        if ctc_data is not None or ctc is not None:
+        if not fallback_failed and (ctc_data is not None or ctc is not None):
             name = theater.get("display_name") or (
                 ctc_data["theater"]["name"] if ctc_data is not None else theater["fallback_name"]
             )
@@ -762,13 +791,27 @@ def build(date: str) -> str:
                 ),
             ))
         else:
-            name = theater.get("display_name") or theater["fallback_name"]
+            name = theater.get("display_name") or (
+                ctc_data["theater"]["name"]
+                if isinstance(ctc_data, dict)
+                and isinstance(ctc_data.get("theater"), dict)
+                and isinstance(ctc_data["theater"].get("name"), str)
+                else theater["fallback_name"]
+            )
+            if fallback_failed:
+                detail = (
+                    "ClickTheCity had no schedule and operator fallback unavailable"
+                    if ctc_data is not None
+                    else "ClickTheCity and operator fallback unavailable"
+                )
+            else:
+                detail = "ClickTheCity unavailable"
             sections.append((
                 name,
                 city,
                 f'<section class="theater theater-error" data-theater="{html.escape(name)}" data-city="{html.escape(city)}">'
                 f'<p>Could not load schedule for <strong>{html.escape(name)}</strong> today '
-                f'(ClickTheCity unavailable).</p></section>',
+                f'({html.escape(detail)}).</p></section>',
             ))
     sections.sort(key=lambda s: natural_sort_key(s[0]))
     theater_entries = [(name, city) for name, city, _ in sections]
