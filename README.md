@@ -65,6 +65,11 @@ python3 scripts/fetch_and_build.py
 open public/index.html
 ```
 
+Run unit tests:
+```
+python3 -m unittest discover -s tests -v
+```
+
 Dry-run the actual deploy without touching Cloudflare:
 ```
 npx wrangler deploy --dry-run --outdir /tmp/nowshowing-dry-run
