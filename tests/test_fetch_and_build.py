@@ -1,6 +1,8 @@
 import datetime
 import io
 import json
+import pathlib
+import tempfile
 import threading
 import time
 import unittest
@@ -424,6 +426,49 @@ class TicketPricingRemovalTests(unittest.TestCase):
         self.assertNotIn("Price unavailable", output)
         self.assertNotIn("source-note", output)
         self.assertNotIn("&#8369;", output)
+
+
+class WriteIfChangedTests(unittest.TestCase):
+    def sample_html(self, date: str, updated: str, body: str = "<p>Showtime 1:00 PM</p>") -> str:
+        return (
+            "<!doctype html><html><body>"
+            f'<p class="updated">Schedules for {date} &middot; last updated {updated}</p>'
+            f"<main>{body}</main></body></html>"
+        )
+
+    def test_writes_when_file_missing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / "index.html"
+            content = self.sample_html("2026-12-29", "2026-12-29 06:17 PST")
+            self.assertTrue(builder.write_if_changed(path, content))
+            self.assertEqual(path.read_text(encoding="utf-8"), content)
+
+    def test_skips_when_only_updated_timestamp_changes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / "index.html"
+            first = self.sample_html("2026-12-29", "2026-12-29 06:17 PST")
+            second = self.sample_html("2026-12-29", "2026-12-29 13:17 PST")
+            path.write_text(first, encoding="utf-8")
+            self.assertFalse(builder.write_if_changed(path, second))
+            self.assertEqual(path.read_text(encoding="utf-8"), first)
+
+    def test_writes_when_schedule_date_changes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / "index.html"
+            first = self.sample_html("2026-12-29", "2026-12-29 19:17 PST")
+            next_day = self.sample_html("2026-12-30", "2026-12-30 06:17 PST")
+            path.write_text(first, encoding="utf-8")
+            self.assertTrue(builder.write_if_changed(path, next_day))
+            self.assertEqual(path.read_text(encoding="utf-8"), next_day)
+
+    def test_writes_when_schedule_body_changes_same_day(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / "index.html"
+            first = self.sample_html("2026-12-29", "2026-12-29 06:17 PST", "<p>1:00 PM</p>")
+            changed = self.sample_html("2026-12-29", "2026-12-29 13:17 PST", "<p>1:00 PM, 4:00 PM</p>")
+            path.write_text(first, encoding="utf-8")
+            self.assertTrue(builder.write_if_changed(path, changed))
+            self.assertEqual(path.read_text(encoding="utf-8"), changed)
 
 
 if __name__ == "__main__":
