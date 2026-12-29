@@ -262,11 +262,7 @@ def fetch_ctc(slug: str, date: str) -> dict | None:
 
 
 def _is_valid_ctc_payload(data: object) -> bool:
-    return (
-        isinstance(data, dict)
-        and isinstance(data.get("now_showing"), list)
-        and isinstance(data.get("schedules"), list)
-    )
+    return isinstance(data, dict) and isinstance(data.get("schedules"), list)
 
 
 def _has_usable_showtimes(index: dict | None) -> bool:

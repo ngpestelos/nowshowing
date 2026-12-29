@@ -983,6 +983,37 @@ class OperatorFallbackTests(unittest.TestCase):
         self.assertIn("Could not load schedule for <strong>Opus Mall</strong> today", isolated)
         self.assertIn('data-label="Movie">Gateway Film</td>', isolated)
 
+    def test_null_now_showing_with_usable_schedule_keeps_primary_without_fallback(self):
+        theaters = [{
+            "ctc_slug": "opus-mall",
+            "fallback_name": "Opus Mall",
+            "fallback_address": "Bridgetowne QC",
+            "fallback": {"provider": "robinsons", "branch_key": 42},
+            "city": "metro-manila",
+        }]
+        null_movies_ctc = {
+            "status": True,
+            "theater": {"name": "Opus Mall", "address": "QC"},
+            "now_showing": None,
+            "schedules": [{
+                "date": self.date,
+                "movieId": 1,
+                "theaterName": "Cinema 1",
+                "showtimes": ["5:00 PM"],
+            }],
+        }
+        with patch.object(builder, "THEATERS", theaters), \
+                patch.object(builder, "fetch_ctc", return_value=null_movies_ctc), \
+                patch.object(builder, "fetch_fallback", return_value=None) as mock_fb, \
+                patch.object(builder, "imdb_lookup", return_value=None):
+            output = builder.build(self.date)
+
+        mock_fb.assert_not_called()
+        self.assertNotIn("theater-error", output)
+        self.assertNotIn("fallback-note", output)
+        self.assertIn('data-label="Movie">Movie #1</td>', output)
+        self.assertIn('data-label="Showtimes">5:00 PM</td>', output)
+
 
 if __name__ == "__main__":
     unittest.main()
