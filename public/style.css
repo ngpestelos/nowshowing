@@ -133,12 +133,6 @@ body:not([data-city]) section.theater:not([data-city="metro-manila"]) {
   margin-top: 0;
 }
 
-.source-note {
-  color: var(--muted);
-  font-size: 0.8rem;
-  margin: 0.25rem 0 0;
-}
-
 .imdb-link {
   font-size: 0.7rem;
   font-weight: 700;
@@ -178,13 +172,6 @@ th {
 
 .title { font-weight: 600; }
 .meta, .cinema { color: var(--muted); }
-.price { white-space: nowrap; }
-.price-unavailable {
-  color: var(--muted);
-  font-style: italic;
-  font-size: 0.85rem;
-  cursor: help;
-}
 .empty { color: var(--muted); font-style: italic; }
 
 .theater-error {

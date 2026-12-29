@@ -110,39 +110,6 @@ THEATERS = [
     },
 ]
 
-# Per-seat ticket prices (PHP), verified directly against each operator's own
-# booking site — not a live daily fetch. Both theaters here run the same
-# Vista Entertainment ticketing platform (ortigascinemas.com /
-# tickets.powerplantcinema.com), confirmed by pulling a real session's
-# checkout page. Regular vs premium is a tier, not a per-room price — a
-# cinema room's NAME is classified into a tier via keyword match below.
-# Robinsons Movieworld (Robinsons Galleria Ortigas, Robinsons Place Manila)
-# runs a different, custom booking backend that doesn't expose price without
-# going through a reCAPTCHA-gated flow, which this script won't automate
-# around — those theaters show "Price unavailable" rather than a guess.
-# Ticket prices change infrequently; re-verify periodically, not per-run.
-THEATER_PRICING = {
-    "Ortigas Cinemas Estancia": {"regular": 440.00, "premium": 590.00, "verified": "2026-07-12"},
-    "Power Plant": {"regular": 470.00, "premium": None, "verified": "2026-07-12"},
-}
-PREMIUM_CINEMA_KEYWORDS = ["screening room", "vip", "premiere", "dolby atmos", "imax"]
-
-
-def price_for_cinema(theater_name: str, cinema_name: str) -> float | None:
-    pricing = THEATER_PRICING.get(theater_name)
-    if pricing is None:
-        return None
-    tier = "premium" if any(k in cinema_name.lower() for k in PREMIUM_CINEMA_KEYWORDS) else "regular"
-    return pricing.get(tier)
-
-
-def price_html(theater_name: str, cinema_name: str) -> str:
-    price = price_for_cinema(theater_name, cinema_name)
-    if price is None:
-        return '<span class="price-unavailable" title="No verified price source for this theater/room tier">Price unavailable</span>'
-    return f"&#8369;{price:,.2f}"
-
-
 CTC_API_URL = "https://www.clickthecity.com/api/movies/theater/{slug}?date={date}"
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 MANILA = zoneinfo.ZoneInfo("Asia/Manila")
@@ -305,23 +272,15 @@ def render_theater(
             f'<td class="title" data-label="Movie">{html.escape(title)}{imdb}</td>'
             f'<td class="meta" data-label="Rating / Runtime">{html.escape(rating)} &middot; {html.escape(runtime)}</td>'
             f'<td class="cinema" data-label="Cinema">{html.escape(cinema)}</td>'
-            f'<td class="price" data-label="Ticket Price">{price_html(name, cinema)}</td>'
             f'<td class="showtimes" data-label="Showtimes">{", ".join(safe_showtimes)}</td></tr>'
         )
-    rows_html = "\n".join(rows) if rows else '<tr><td colspan="5" class="empty">No schedule available today.</td></tr>'
-    pricing = THEATER_PRICING.get(name)
-    price_note = (
-        f'<p class="source-note">Ticket prices verified {pricing["verified"]} against the operator\'s own booking site &mdash; a dated snapshot, not fetched live.</p>'
-        if pricing else
-        '<p class="source-note">No verified ticket-price source for this theater.</p>'
-    )
+    rows_html = "\n".join(rows) if rows else '<tr><td colspan="4" class="empty">No schedule available today.</td></tr>'
     return f"""
     <section class="theater" data-theater="{html.escape(name)}" data-city="{html.escape(city)}">
       <h2>{html.escape(name)}</h2>
       <p class="address">{html.escape(address)}</p>
-      {price_note}
       <table>
-        <thead><tr><th>Movie</th><th>Rating / Runtime</th><th>Cinema</th><th>Ticket Price</th><th>Showtimes</th></tr></thead>
+        <thead><tr><th>Movie</th><th>Rating / Runtime</th><th>Cinema</th><th>Showtimes</th></tr></thead>
         <tbody>
         {rows_html}
         </tbody>

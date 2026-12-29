@@ -386,5 +386,45 @@ class ConcurrentFetchTests(unittest.TestCase):
         self.assertIn('data-label="Movie">Miss Movie</td>', output)
 
 
+class TicketPricingRemovalTests(unittest.TestCase):
+    date = "2026-12-29"
+
+    def test_four_column_table_and_no_pricing_markup(self):
+        for name in ("THEATER_PRICING", "PREMIUM_CINEMA_KEYWORDS", "price_for_cinema", "price_html"):
+            self.assertFalse(hasattr(builder, name))
+
+        estancia = {
+            "theater": {"name": "Ortigas Cinemas Estancia", "address": "Capitol Commons"},
+            "now_showing": [{"movieId": 1, "title": "Dune: Part Three", "mtrcb_rating": "PG", "running_time": "2 hrs 31 min"}],
+            "schedules": [{"movieId": 1, "date": self.date, "theaterName": "The Screening Room 1", "showtimes": ["1:00 PM"]}],
+        }
+        empty_theater = {
+            "theater": {"name": "Power Plant", "address": "Rockwell"},
+            "now_showing": [],
+            "schedules": [],
+        }
+
+        def source(slug, date):
+            if slug == "ortigas-cinemas-estancia":
+                return estancia
+            if slug == "power-plant-mall":
+                return empty_theater
+            return None
+
+        with patch.object(builder, "fetch_ctc", side_effect=source), \
+                patch.object(builder, "imdb_lookup", return_value=None):
+            output = builder.build(self.date)
+
+        self.assertIn(
+            "<thead><tr><th>Movie</th><th>Rating / Runtime</th><th>Cinema</th><th>Showtimes</th></tr></thead>",
+            output,
+        )
+        self.assertIn('<tr><td colspan="4" class="empty">No schedule available today.</td></tr>', output)
+        self.assertNotIn("Ticket Price", output)
+        self.assertNotIn("Price unavailable", output)
+        self.assertNotIn("source-note", output)
+        self.assertNotIn("&#8369;", output)
+
+
 if __name__ == "__main__":
     unittest.main()
