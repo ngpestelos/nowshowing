@@ -85,6 +85,7 @@ class GatewayMallTests(unittest.TestCase):
                 return data
             return other if slug == "power-plant-mall" else None
         with patch.object(builder, "fetch_ctc", side_effect=source) as fetch, \
+                patch.object(builder, "fetch_fallback", return_value=None), \
                 patch.object(builder, "imdb_lookup", return_value=None):
             output = builder.build(self.date)
         self.assertIn(call("gateway-mall", self.date), fetch.call_args_list)
@@ -163,6 +164,7 @@ class ShangriLaAndVistaMallTests(unittest.TestCase):
         for slug in ("sm-city-iloilo", "robinsons-place-iloilo", "robinsons-place-jaro", "festive-walk-iloilo"):
             self.assertIn(slug, slugs)
         with patch.object(builder, "fetch_ctc", return_value=None) as fetch, \
+                patch.object(builder, "fetch_fallback", return_value=None), \
                 patch.object(builder, "imdb_lookup", return_value=None):
             output = builder.build(self.date)
         self.assertNotIn(call("vista-mall-iloilo", self.date), fetch.call_args_list)
@@ -172,6 +174,7 @@ class ShangriLaAndVistaMallTests(unittest.TestCase):
         def source(slug, date):
             return self.shangrila_data() if slug == "shangri-la-plaza" else None
         with patch.object(builder, "fetch_ctc", side_effect=source) as fetch, \
+                patch.object(builder, "fetch_fallback", return_value=None), \
                 patch.object(builder, "imdb_lookup", return_value=None):
             output = builder.build(self.date)
         self.assertIn(call("shangri-la-plaza", self.date), fetch.call_args_list)
@@ -183,6 +186,7 @@ class ShangriLaAndVistaMallTests(unittest.TestCase):
 
     def test_shangrila_plaza_fetch_failure_uses_fallback_name(self):
         with patch.object(builder, "fetch_ctc", return_value=None), \
+                patch.object(builder, "fetch_fallback", return_value=None), \
                 patch.object(builder, "imdb_lookup", return_value=None):
             output = builder.build(self.date)
         self.assertIn('theater-error" data-theater="Shangri-La Plaza" data-city="metro-manila"', output)
@@ -269,6 +273,7 @@ class CorrectnessFixTests(unittest.TestCase):
 
     def test_movie_filter_js_hides_zero_row_sections_when_query_active(self):
         with patch.object(builder, "fetch_ctc", return_value=None), \
+                patch.object(builder, "fetch_fallback", return_value=None), \
                 patch.object(builder, "imdb_lookup", return_value=None):
             output = builder.build(self.date)
         self.assertIn(
@@ -414,6 +419,7 @@ class TicketPricingRemovalTests(unittest.TestCase):
             return None
 
         with patch.object(builder, "fetch_ctc", side_effect=source), \
+                patch.object(builder, "fetch_fallback", return_value=None), \
                 patch.object(builder, "imdb_lookup", return_value=None):
             output = builder.build(self.date)
 
@@ -512,6 +518,7 @@ class MetroManilaExpansionTests(unittest.TestCase):
             return payloads.get(slug)
 
         with patch.object(builder, "fetch_ctc", side_effect=source) as fetch, \
+                patch.object(builder, "fetch_fallback", return_value=None), \
                 patch.object(builder, "imdb_lookup", return_value=None):
             output = builder.build(self.date)
 
@@ -525,6 +532,7 @@ class MetroManilaExpansionTests(unittest.TestCase):
 
     def test_added_theaters_fallback_notices_on_fetch_failure(self):
         with patch.object(builder, "fetch_ctc", return_value=None), \
+                patch.object(builder, "fetch_fallback", return_value=None), \
                 patch.object(builder, "imdb_lookup", return_value=None):
             output = builder.build(self.date)
 
@@ -532,6 +540,160 @@ class MetroManilaExpansionTests(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertIn(f'theater-error" data-theater="{name}" data-city="metro-manila"', output)
                 self.assertIn(f"Could not load schedule for <strong>{name}</strong> today", output)
+
+
+class OperatorFallbackTests(unittest.TestCase):
+    date = "2026-12-29"
+
+    def test_fallback_not_called_when_clickthecity_has_schedules(self):
+        theaters = [{
+            "ctc_slug": "uptown-place-mall",
+            "fallback_name": "Uptown Mall",
+            "fallback_address": "BGC",
+            "fallback": {"provider": "megaworld", "branch_key": 2},
+            "city": "metro-manila",
+        }]
+        ctc_payload = {
+            "theater": {"name": "Uptown Mall", "address": "BGC"},
+            "now_showing": [{"movieId": 1, "title": "Amir", "mtrcb_rating": "PG", "running_time": "1 hr 50 min"}],
+            "schedules": [{"movieId": 1, "date": self.date, "theaterName": "Cinema 2", "showtimes": ["10:45 AM"]}],
+        }
+        with patch.object(builder, "THEATERS", theaters), \
+                patch.object(builder, "fetch_ctc", return_value=ctc_payload), \
+                patch.object(builder, "fetch_fallback") as mock_fb, \
+                patch.object(builder, "imdb_lookup", return_value=None):
+            output = builder.build(self.date)
+        mock_fb.assert_not_called()
+        self.assertNotIn("fallback-note", output)
+        self.assertIn('data-label="Showtimes">10:45 AM</td>', output)
+
+    def test_megaworld_fallback_shares_single_fetch_across_branches(self):
+        theaters = [
+            {
+                "ctc_slug": "uptown-place-mall",
+                "fallback_name": "Uptown Mall",
+                "fallback_address": "Uptown BGC",
+                "fallback": {"provider": "megaworld", "branch_key": 2},
+                "city": "metro-manila",
+            },
+            {
+                "ctc_slug": "festive-walk-iloilo",
+                "fallback_name": "Festive Walk Iloilo",
+                "fallback_address": "Iloilo Business Park",
+                "fallback": {"provider": "megaworld", "branch_key": 7},
+                "city": "iloilo",
+            },
+        ]
+        # 2026-12-29 10:45 AM PHT = 2026-12-29 02:45 UTC = 1798512300000 ms
+        # 2026-12-29 12:35 PM PHT = 2026-12-29 04:35 UTC = 1798518900000 ms (110 min = 1 hr 50 min)
+        # 2026-12-30 10:45 AM PHT = 2026-12-30 02:45 UTC = 1798598700000 ms (wrong date, must be filtered)
+        mw_payload = [{
+            "MovieName": "AMIR",
+            "MtrcbRating": "PG",
+            "BranchList": [
+                {
+                    "BranchKey": 2,
+                    "CinemaList": [{
+                        "Cinema": "Cinema 2",
+                        "ScheduleList": [
+                            {"StartTime": "/Date(1798512300000)/", "EndTime": "/Date(1798518900000)/"},
+                            {"StartTime": "/Date(1798598700000)/", "EndTime": "/Date(1798605300000)/"},
+                        ],
+                    }],
+                },
+                {
+                    "BranchKey": 7,
+                    "CinemaList": [{
+                        "Cinema": "Cinema 4",
+                        "ScheduleList": [
+                            {"StartTime": "/Date(1798512300000)/", "EndTime": "/Date(1798518900000)/"},
+                        ],
+                    }],
+                },
+            ],
+        }]
+        with patch.object(builder, "THEATERS", theaters), \
+                patch.object(builder, "fetch_ctc", return_value=None), \
+                patch.object(builder, "fetch_megaworld_all", return_value=mw_payload) as mock_mw, \
+                patch.object(builder, "imdb_lookup", return_value=("tt43652173", False)):
+            output = builder.build(self.date)
+
+        mock_mw.assert_called_once()
+        self.assertIn("Schedule via Megaworld Cinemas (ClickTheCity unavailable).", output)
+        self.assertIn('<p class="address">Uptown BGC</p>', output)
+        self.assertIn('data-label="Rating / Runtime">PG &middot; 1 hr 50 min</td>', output)
+        self.assertIn('data-label="Showtimes">10:45 AM</td>', output)
+        self.assertIn("https://www.imdb.com/title/tt43652173/", output)
+        self.assertNotIn("Could not load schedule", output)
+
+    def test_robinsons_fallback_triggers_on_empty_clickthecity_schedule(self):
+        theaters = [{
+            "ctc_slug": "opus-mall",
+            "fallback_name": "Opus Mall",
+            "fallback_address": "Bridgetowne QC",
+            "fallback": {"provider": "robinsons", "branch_key": 42},
+            "city": "metro-manila",
+        }]
+        empty_ctc = {"theater": {"name": "Opus Mall", "address": "Bridgetowne QC"}, "now_showing": [], "schedules": []}
+
+        def fake_rmw(path):
+            if path.startswith("webservice/getmovieswithdetailsbybranch"):
+                return [{"Movie_Name": "A PERFECT MARRIAGE", "Mtrcb_Rating": "PG", "RunningTime": 118}]
+            if path.startswith("webservice/GetScreeningDetailsList"):
+                return {"Data": [{"ScreeningDate": "/Date(1798473600000)/", "MovieCode": "APFM2D"}]}
+            if path.startswith("webservice/getschedulesbybranchandmovie"):
+                # 11:30 AM PHT = 1798515000000 ms, 2:00 PM PHT = 1798524000000 ms
+                return [
+                    {"Cinema_Name": "Family Cinema 4", "Start_Time": "/Date(1798524000000)/"},
+                    {"Cinema_Name": "Family Cinema 4", "Start_Time": "/Date(1798515000000)/"},
+                ]
+            return None
+
+        with patch.object(builder, "THEATERS", theaters), \
+                patch.object(builder, "fetch_ctc", return_value=empty_ctc), \
+                patch.object(builder, "_robinsons_post_json", side_effect=fake_rmw), \
+                patch.object(builder, "imdb_lookup", return_value=None):
+            output = builder.build(self.date)
+
+        self.assertIn("Schedule via Robinsons Movieworld (ClickTheCity had no schedule).", output)
+        self.assertIn('data-label="Cinema">Family Cinema 4</td>', output)
+        self.assertIn('data-label="Rating / Runtime">PG &middot; 1 hr 58 min</td>', output)
+        self.assertIn('data-label="Showtimes">11:30 AM, 2:00 PM</td>', output)
+
+    def test_vista_html_parser_handles_estancia_prefix_and_powerplant_attributes(self):
+        vista_html = """
+        <div class="film-item " data-cinema-id="0001">
+          <div class="movie-image">
+            <img class="rating-image" src="//tickets.powerplantcinema.com/CDN/media/entity/get/RatingIconGraphic/PG?width=22" />
+          </div>
+          <div class="film-showtimes">
+            <div class="film-header"><h3 class="film-title">ESTANCIA_2ND MIRACLE IN CELL NO. 7</h3></div>
+            <div class="session">
+              <div class="session-times">
+                <a class="session-time " href="#">
+                  <img src="//host/CDN/media/entity/get/AttributeIconGraphic/Blckbuster?x=1" alt="Blockbuster"/>
+                  <img src="//host/CDN/media/entity/get/AttributeIconGraphic/Premiere?x=1" alt="Premiere"/>
+                  <time datetime="2026-12-29T20:00:00">08:00 PM</time>
+                </a>
+                <a class="session-time " href="#">
+                  <img src="//host/CDN/media/entity/get/AttributeIconGraphic/Premiere?x=1" alt="Premiere"/>
+                  <time datetime="2026-12-29T14:30:00">02:30 PM</time>
+                </a>
+                <a class="session-time " href="#">
+                  <img src="//host/CDN/media/entity/get/AttributeIconGraphic/Premiere?x=1" alt="Premiere"/>
+                  <time datetime="2026-12-30T12:30:00">12:30 PM</time>
+                </a>
+              </div>
+            </div>
+          </div>
+        </div>
+        """
+        index = builder.parse_vista_cinema_html(vista_html, self.date)
+        self.assertEqual(len(index), 1)
+        entry = next(iter(index.values()))
+        self.assertEqual(entry["raw_title"], "2ND MIRACLE IN CELL NO. 7")
+        self.assertEqual(entry["rating"], "PG")
+        self.assertEqual(entry["cinema_rows"], [("Premiere", ["2:30 PM", "8:00 PM"])])
 
 
 if __name__ == "__main__":
